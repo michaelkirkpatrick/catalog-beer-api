@@ -63,12 +63,20 @@ class SearchQuery {
         return preg_split('/\s+/', trim(preg_replace('/[^\p{L}\p{N}]+/u', ' ', $folded) ?? ''), -1, PREG_SPLIT_NO_EMPTY);
     }
 
-    /* innodb_ft_min_token_size on both servers (the InnoDB default). A word
-       shorter than this is never written to a FULLTEXT index, so no MATCH can
-       see it: "E9", "Co", "90", the "3" of "3 Floyds". Changing the server
-       setting means a MySQL restart and a rebuild of every FULLTEXT index, so
-       the search handles short words itself instead -- see shortTerms(). */
-    const MIN_TOKEN = 3;
+    /* innodb_ft_min_token_size on both servers. A word shorter than this is
+       never written to a FULLTEXT index, so no MATCH can see it. The InnoDB
+       default is 3, which hid "E9", "Co", "90" and the "3" of "3 Floyds";
+       6.12.1 worked around that with name checks (nameTier()), and on
+       2026-12-08 the servers were set to 1 and every index rebuilt
+       (catalog-beer-mysql/migrations/2026-12-08-fulltext-min-token-1.sql), so
+       every word is indexed and ranked and the workaround goes quiet.
+
+       It stays in place rather than being deleted: it costs nothing at 1, and
+       a MySQL that is still at 3 (a stock local install, a rebuilt server
+       whose mekstudios.cnf lost the line) needs it. Keep this equal to the
+       server -- set higher than the server it only takes the slower path, set
+       lower it brings the short-word miss back. */
+    const MIN_TOKEN = 1;
 
     /* Returns array('bool' => ..., 'nl' => ..., 'short' => [...]) for use in
        AGAINST() and in the name checks built by nameTier()/shortOnlyWhere().
@@ -89,8 +97,11 @@ class SearchQuery {
        "Fanatic Brewing Co" failed the same way on "Co". The callers require
        these in the name with a REGEXP instead.
 
-       'nl' is the sanitised terms rejoined with spaces, stopwords included. */
-    public static function terms($query){
+       'nl' is the sanitised terms rejoined with spaces, stopwords included.
+
+       $minToken defaults to MIN_TOKEN; tests/search-query.php passes 3 to
+       exercise the short-word path the servers no longer take. */
+    public static function terms($query, $minToken = self::MIN_TOKEN){
         $terms = self::tokens($query);
 
         $boolQuery = '';
@@ -101,7 +112,7 @@ class SearchQuery {
             }
             // Character count, not bytes ("Öl" is 3 bytes, 2 characters);
             // PCRE because production has no mbstring
-            if(preg_match_all('/./u', $t) < self::MIN_TOKEN){
+            if(preg_match_all('/./u', $t) < $minToken){
                 $short[] = $t;
                 continue;
             }
