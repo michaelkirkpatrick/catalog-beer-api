@@ -1342,11 +1342,15 @@ class Brewer {
             }
             $params[] = $offset;
             $params[] = $count;
+            // Deferred join over idx_brewer_name: page the ids from the index,
+            // then fetch those rows (see Beer::getBeers() for why a plain
+            // ORDER BY name LIMIT offset, count filesorts the whole table).
+            $page = "(SELECT id, name FROM brewer" . $where . " ORDER BY name, id LIMIT ?, ?) page";
             if($enriched){
                 // Master-key only: per-brewer beer count for the website's brewer
                 // index. Correlated subquery so the COUNT runs only for the page's
-                // rows (LIMIT bounds the outer scan), not every brewer.
-                $result = $db->query("SELECT b.id, b.name, (SELECT COUNT(*) FROM beer WHERE beer.brewerID = b.id) AS beer_count FROM brewer b" . $where . " ORDER BY b.name LIMIT ?, ?", $params);
+                // rows, not every brewer.
+                $result = $db->query("SELECT b.id, b.name, (SELECT COUNT(*) FROM beer WHERE beer.brewerID = b.id) AS beer_count FROM " . $page . " JOIN brewer b ON b.id = page.id ORDER BY page.name, page.id", $params);
                 if(!$db->error){
                     while($array = $result->fetch_assoc()){
                         $brewerInfo = array('id'=>$array['id'], 'name'=>$array['name'], 'beer_count'=>intval($array['beer_count']));
@@ -1359,7 +1363,7 @@ class Brewer {
                     $this->responseCode = $db->responseCode;
                 }
             }else{
-                $result = $db->query("SELECT id, name, lastModified FROM brewer" . $where . " ORDER BY name LIMIT ?, ?", $params);
+                $result = $db->query("SELECT b.id, b.name, b.lastModified FROM " . $page . " JOIN brewer b ON b.id = page.id ORDER BY page.name, page.id", $params);
                 if(!$db->error){
                     while($array = $result->fetch_assoc()){
                         $brewerInfo = array('id'=>$array['id'], 'name'=>$array['name'], 'last_modified'=>intval($array['lastModified']));

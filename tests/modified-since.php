@@ -163,6 +163,15 @@ foreach(['brewer', 'beer', 'location'] as $t){
     check("[$t] schema carries an index on lastModified", $r->num_rows === 1);
 }
 
+// 10. the A-Z pages: a B-tree on name (FULLTEXT cannot order), and the page
+// query is index-only past the first page, never a filesort of the table
+foreach(['brewer', 'beer'] as $t){
+    $r = $admin->query("SHOW INDEX FROM `$t` WHERE Column_name = 'name' AND Seq_in_index = 1 AND Index_type = 'BTREE'");
+    check("[$t] schema carries a B-tree index on name", $r->num_rows === 1);
+    $plan = (string)$admin->query("EXPLAIN FORMAT=TREE SELECT id, name FROM `$t` ORDER BY name, id LIMIT 100000, 500")->fetch_row()[0];
+    check("[$t] the page of ids is read from the name index alone", strpos($plan, "Covering index scan on $t using idx_{$t}_name") !== false && stripos($plan, 'sort') === false);
+}
+
 // ----- Done -----
 $admin->query("DROP DATABASE " . DB_NAME);
 echo ($fails === 0 ? "\nALL PASS\n" : "\n$fails FAILED\n");

@@ -1324,16 +1324,26 @@ class Beer {
             $where = '';
             $params = [];
             if($modifiedSince !== null){
-                $where = ' WHERE b.lastModified >= ?';
+                $where = ' WHERE lastModified >= ?';
                 $params[] = $modifiedSince;
             }
             $params[] = $offset;
             $params[] = $count;
+            // Deferred join: the page of ids is read from idx_beer_name alone
+            // (the secondary index carries id, so `ORDER BY name, id` is
+            // index-only), then only those rows are fetched. A plain
+            // `SELECT ... ORDER BY name LIMIT offset, count` is planned as a
+            // full-table filesort past the first page, because every skipped
+            // row would cost a lookup; with ~600k beers that sort spilled to
+            // MySQL's tmpdir (a 1 GB tmpfs) and crawlers walking the website's
+            // A-Z pages filled it (2026-11-29, error 3). `id` breaks ties so a
+            // page boundary between equal names is stable.
+            $page = "(SELECT id, name FROM beer" . $where . " ORDER BY name, id LIMIT ?, ?) page";
             if($enriched){
                 // Master-key only: style name + representative SRM (from the
                 // beer's style) for the website's beer index. LEFT JOIN so beers
                 // with no matched style_id still return (srm/style null).
-                $result = $db->query("SELECT b.id, b.name, b.style, s.srm_min, s.srm_max FROM beer b LEFT JOIN style s ON b.style_id = s.id" . $where . " ORDER BY b.name LIMIT ?, ?", $params);
+                $result = $db->query("SELECT b.id, b.name, b.style, s.srm_min, s.srm_max FROM " . $page . " JOIN beer b ON b.id = page.id LEFT JOIN style s ON b.style_id = s.id ORDER BY page.name, page.id", $params);
                 if(!$db->error){
                     while($array = $result->fetch_assoc()){
                         $beerInfo = array(
@@ -1351,7 +1361,7 @@ class Beer {
                     $this->responseCode = $db->responseCode;
                 }
             }else{
-                $result = $db->query("SELECT b.id, b.name, b.lastModified FROM beer b" . $where . " ORDER BY b.name LIMIT ?, ?", $params);
+                $result = $db->query("SELECT b.id, b.name, b.lastModified FROM " . $page . " JOIN beer b ON b.id = page.id ORDER BY page.name, page.id", $params);
                 if(!$db->error){
                     while($array = $result->fetch_assoc()){
                         // Beer Info
