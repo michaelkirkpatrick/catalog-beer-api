@@ -2092,6 +2092,10 @@ class Brewer {
         // Distinctive terms drive the match label only, never the ranking —
         // see SearchQuery::brewerDistinctiveTerms()
         $distinctiveTerms = SearchQuery::brewerDistinctiveTerms($query);
+        // Words under the FULLTEXT minimum ("E9", "Co") are checked against
+        // the name directly -- see SearchQuery::terms()
+        $nameTier = SearchQuery::nameTier($searchTerms, 'name');
+        $shortOnly = SearchQuery::shortOnlyWhere($searchTerms, 'name');
 
         // Tiered ranking; same scheme as Beer::search() — exact name, then
         // all-terms-in-name (prefix match), then the natural-language match,
@@ -2101,7 +2105,7 @@ class Brewer {
         // for a name that an active brewery and a defunct one share should
         // lead with the one still pouring. Tier still wins -- an exact match on
         // a closed brewery outranks a partial match on an open one.
-        $result = $db->query("SELECT id, name, description, shortDescription, url, status, foundedYear, closedYear, countryCode, cbVerified, brewerVerified, lastModified, CASE WHEN LOWER(name) = LOWER(?) THEN 0 WHEN MATCH(name) AGAINST(? IN BOOLEAN MODE) > 0 THEN 1 ELSE 2 END AS tier, MATCH(name) AGAINST(? IN NATURAL LANGUAGE MODE) AS name_rel, MATCH(name) AGAINST(? IN NATURAL LANGUAGE MODE) AS name_rel_distinctive, MATCH(name, description, shortDescription) AGAINST(? IN NATURAL LANGUAGE MODE) AS relevance FROM brewer WHERE MATCH(name, description, shortDescription) AGAINST(? IN NATURAL LANGUAGE MODE) OR MATCH(name) AGAINST(? IN BOOLEAN MODE) OR LOWER(name) = LOWER(?) ORDER BY tier, (status = 'closed'), name_rel DESC, relevance DESC, name, id LIMIT ?, ?", [$query, $searchTerms['bool'], $searchTerms['nl'], $distinctiveTerms, $searchTerms['nl'], $searchTerms['nl'], $searchTerms['bool'], $query, $offset, $fetchCount]);
+        $result = $db->query("SELECT id, name, description, shortDescription, url, status, foundedYear, closedYear, countryCode, cbVerified, brewerVerified, lastModified, CASE WHEN LOWER(name) = LOWER(?) THEN 0 WHEN {$nameTier['sql']} THEN 1 ELSE 2 END AS tier, MATCH(name) AGAINST(? IN NATURAL LANGUAGE MODE) AS name_rel, MATCH(name) AGAINST(? IN NATURAL LANGUAGE MODE) AS name_rel_distinctive, MATCH(name, description, shortDescription) AGAINST(? IN NATURAL LANGUAGE MODE) AS relevance FROM brewer WHERE MATCH(name, description, shortDescription) AGAINST(? IN NATURAL LANGUAGE MODE) OR MATCH(name) AGAINST(? IN BOOLEAN MODE) OR LOWER(name) = LOWER(?){$shortOnly['sql']} ORDER BY tier, (status = 'closed'), name_rel DESC, relevance DESC, name, id LIMIT ?, ?", array_merge([$query], $nameTier['params'], [$searchTerms['nl'], $distinctiveTerms, $searchTerms['nl'], $searchTerms['nl'], $searchTerms['bool'], $query], $shortOnly['params'], [$offset, $fetchCount]));
         if(!$db->error){
             $rowCount = 0;
             $data = array();

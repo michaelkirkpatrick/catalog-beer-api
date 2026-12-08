@@ -63,28 +63,101 @@ class SearchQuery {
         return preg_split('/\s+/', trim(preg_replace('/[^\p{L}\p{N}]+/u', ' ', $folded) ?? ''), -1, PREG_SPLIT_NO_EMPTY);
     }
 
-    /* Returns array('bool' => ..., 'nl' => ...) for use in AGAINST().
+    /* innodb_ft_min_token_size on both servers (the InnoDB default). A word
+       shorter than this is never written to a FULLTEXT index, so no MATCH can
+       see it: "E9", "Co", "90", the "3" of "3 Floyds". Changing the server
+       setting means a MySQL restart and a rebuild of every FULLTEXT index, so
+       the search handles short words itself instead -- see shortTerms(). */
+    const MIN_TOKEN = 3;
 
-       'bool' requires EVERY non-stopword term as a prefix ("+triple* +mash*"),
-       which is what lets "triple mash" match "Triple-Mashed" (prefix) without
-       matching "Smash" (wildcards are prefix-only). An all-punctuation or
-       all-stopword query yields an empty string, which is left empty rather
-       than falling back to the raw input — AGAINST('' IN BOOLEAN MODE) matches
-       nothing and raises no error, so the natural-language tier still applies.
+    /* Returns array('bool' => ..., 'nl' => ..., 'short' => [...]) for use in
+       AGAINST() and in the name checks built by nameTier()/shortOnlyWhere().
+
+       'bool' requires EVERY non-stopword term of MIN_TOKEN characters or more
+       as a prefix ("+triple* +mash*"), which is what lets "triple mash" match
+       "Triple-Mashed" (prefix) without matching "Smash" (wildcards are
+       prefix-only). An all-punctuation or all-stopword query yields an empty
+       string, which is left empty rather than falling back to the raw input —
+       AGAINST('' IN BOOLEAN MODE) matches nothing and raises no error, so the
+       natural-language tier still applies.
+
+       'short' is the non-stopword terms under MIN_TOKEN characters. They are
+       kept OUT of 'bool' because a required "+E9*" can never be satisfied --
+       the word is not in the index -- and used to fail the whole AND: "E9
+       Brewing" missed the all-terms tier for "E9 Brewing Co." and dropped it
+       among ~3,800 breweries whose only match was "Brewing" (2026-12-08).
+       "Fanatic Brewing Co" failed the same way on "Co". The callers require
+       these in the name with a REGEXP instead.
 
        'nl' is the sanitised terms rejoined with spaces, stopwords included. */
     public static function terms($query){
         $terms = self::tokens($query);
 
         $boolQuery = '';
+        $short = array();
         foreach($terms as $t){
             if(in_array(strtolower($t), self::$stopwords, true)){
+                continue;
+            }
+            // Character count, not bytes ("Öl" is 3 bytes, 2 characters);
+            // PCRE because production has no mbstring
+            if(preg_match_all('/./u', $t) < self::MIN_TOKEN){
+                $short[] = $t;
                 continue;
             }
             $boolQuery .= '+' . $t . '* ';
         }
 
-        return array('bool' => trim($boolQuery), 'nl' => implode(' ', $terms));
+        return array('bool' => trim($boolQuery), 'nl' => implode(' ', $terms), 'short' => $short);
+    }
+
+    /* The REGEXP that finds a short term as a word prefix in a name -- the
+       same "+term*" semantics the boolean query gives a long one. Terms are
+       letters and digits only (tokens() guarantees it), so nothing needs
+       escaping. MySQL's ICU regex follows the column's case-insensitive
+       collation, so "e9" finds "E9". */
+    public static function wordPrefixPattern($term){
+        return '(^|[^\\p{L}\\p{N}])' . $term;
+    }
+
+    /* The SQL condition for the all-terms tier (tier 1) on $column, and its
+       parameters in order: every long term through the boolean MATCH, every
+       short term as a word prefix. Each short term is checked with a LIKE
+       first -- a plain substring test, far cheaper than ICU's REGEXP, which
+       then only runs on the rows that contain the letters at all. A query with
+       no usable terms (all stopwords or punctuation) returns FALSE, as the
+       empty boolean MATCH did. $column is a literal from the caller, never
+       input. */
+    public static function nameTier($terms, $column){
+        $conds = array();
+        $params = array();
+        if($terms['bool'] !== ''){
+            $conds[] = "MATCH($column) AGAINST(? IN BOOLEAN MODE) > 0";
+            $params[] = $terms['bool'];
+        }
+        foreach($terms['short'] as $t){
+            $conds[] = "$column LIKE ? AND $column REGEXP ?";
+            $params[] = '%' . $t . '%';
+            $params[] = self::wordPrefixPattern($t);
+        }
+        if(empty($conds)){
+            return array('sql' => 'FALSE', 'params' => array());
+        }
+        return array('sql' => '(' . implode(' AND ', $conds) . ')', 'params' => $params);
+    }
+
+    /* An extra WHERE alternative for a query made ONLY of short terms ("E9",
+       "90"), which neither MATCH can find. Empty otherwise: when there is a
+       long term, every tier-1 row already satisfies the boolean MATCH in the
+       WHERE. This one is a scan of the name column (0.3 s over 648k beers,
+       measured 2026-12-08, with the LIKE in front; 1.4 s with REGEXP alone),
+       paid only by the short-only queries. Starts with " OR ". */
+    public static function shortOnlyWhere($terms, $column){
+        if($terms['bool'] !== '' || empty($terms['short'])){
+            return array('sql' => '', 'params' => array());
+        }
+        $tier = self::nameTier($terms, $column);
+        return array('sql' => ' OR ' . $tier['sql'], 'params' => $tier['params']);
     }
 
     /* Words that are structure, not identity, in a brewery's name. A name
