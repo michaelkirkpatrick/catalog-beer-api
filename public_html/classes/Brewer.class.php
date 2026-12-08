@@ -885,13 +885,15 @@ class Brewer {
     }
 
     /*--
-    Must set $this->countryCode. ISO 3166-1 alpha-2 by membership, not shape.
-    Any key may set any assigned code: country is a fact about the brewer,
-    not about a venue, and a brewer with no locations has always been allowed.
-    Locations stay US-only (Location::validateCountryCode), and the review
-    loop still skips non-US brewers for research (POLICY 0.3) -- but a record
-    added by a user may say where the brewery is, instead of being stamped US
-    because the form had no other option.
+    Must set $this->countryCode. ISO 3166-1 alpha-2 by membership, not shape,
+    plus the named exceptions in CountryCode::NOT_ISO (XK, Kosovo).
+    Any key may set any code in CountryCode::CODES: country is a fact about
+    the brewer, not about a venue, and a brewer with no locations has always
+    been allowed. Locations are limited to the countries the address
+    validator covers (Address::COUNTRIES, via Location::validateCC), and the
+    review loop still skips non-US brewers for research (POLICY 0.3) -- but a
+    record added by a user may say where the brewery is, instead of being
+    stamped US because the form had no other option.
     --*/
     private function validateCountryCode(){
         $code = CountryCode::normalize($this->countryCode);
